@@ -99,8 +99,6 @@ jobs:
             exit 1
           fi
 
-      # Cache only fetched Swift package repositories, not DerivedData or compiled
-      # objects. Xcode still rebuilds every target against the selected SDK.
       - name: Initialize timing report
         shell: bash
         run: |
@@ -116,7 +114,19 @@ jobs:
           restore-keys: |
             signal-spm-macos26-intel-
 
-      - name: Xcode and source checks
+      - name: Identify compiler and SDK
+        id: compiler
+        run: echo "version=$(xcodebuild -version | tail -1 | awk '{print $NF}')-$(xcrun --sdk appletvos --show-sdk-build-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Xcode compilation cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/signal-compiler-cache
+          key: signal-compiler-v1-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            signal-compiler-v1-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-
+
+      - name: Prepare isolated source checks
         shell: bash
         run: |
           set -euo pipefail
@@ -126,8 +136,7 @@ jobs:
           xcrun --sdk appletvos --show-sdk-version
           if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           cd "$SOURCE_DIR"
-          if [ -f Scripts/check_f28_source_preflight.sh ]; then bash Scripts/check_f28_source_preflight.sh; fi
-          if [ -f Scripts/check_f29_build_identity.py ]; then python3 Scripts/check_f29_build_identity.py; fi
+          cp -R . "$RUNNER_TEMP/signal-validation"
 
       - name: Install project engine when requested
         shell: bash
@@ -158,7 +167,7 @@ jobs:
           cd "$SOURCE_DIR"
           PROJECT="$(find . -maxdepth 2 -name '*.xcodeproj' -type d | head -n 1)"
           test -n "$PROJECT" || { echo '::error::No Xcode project generated'; exit 1; }
-          xcodebuild -list -json -project "$PROJECT" > "$GITHUB_WORKSPACE/schemes.json"
+          xcodebuild -list -json -project "$PROJECT" -clonedSourcePackagesDirPath "$RUNNER_TEMP/signal-spm-clones" > "$GITHUB_WORKSPACE/schemes.json"
           SCHEME="$(python3 - "$GITHUB_WORKSPACE/schemes.json" <<'PY'
           import json,sys
           d=json.load(open(sys.argv[1]))
@@ -168,7 +177,15 @@ jobs:
           PY
           )"
           echo "Building scheme: $SCHEME"
-          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release -sdk appletvos -destination 'generic/platform=tvOS' -derivedDataPath "$RUNNER_TEMP/signal-derived" -clonedSourcePackagesDirPath "$RUNNER_TEMP/signal-spm-clones" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > "$GITHUB_WORKSPACE/tvos-build.log" 2>&1 || { grep -nE 'error:|BUILD FAILED|warning:' "$GITHUB_WORKSPACE/tvos-build.log" | tail -n 100 || true; exit 1; }
+          (
+            cd "$RUNNER_TEMP/signal-validation"
+            if [ -f Scripts/check_f28_source_preflight.sh ]; then bash Scripts/check_f28_source_preflight.sh || exit 1; fi
+            if [ -f Scripts/check_f29_build_identity.py ]; then python3 Scripts/check_f29_build_identity.py; fi
+          ) > "$GITHUB_WORKSPACE/source-checks.log" 2>&1 &
+          validation_pid=$!
+          mkdir -p "$RUNNER_TEMP/signal-compiler-cache"
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release -sdk appletvos -destination 'generic/platform=tvOS' -derivedDataPath "$RUNNER_TEMP/signal-derived" -clonedSourcePackagesDirPath "$RUNNER_TEMP/signal-spm-clones" -showBuildTimingSummary COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$RUNNER_TEMP/signal-compiler-cache" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee "$GITHUB_WORKSPACE/tvos-build.log" | awk '/^(SwiftCompile|SwiftEmitModule|Ld |CompileC |Build Timing Summary)|error:|BUILD (FAILED|SUCCEEDED)/ { print; fflush() }'
+          wait "$validation_pid" || { tail -100 "$GITHUB_WORKSPACE/source-checks.log"; exit 1; }
 
       - name: Package unsigned IPA
         shell: bash
@@ -198,5 +215,6 @@ jobs:
             tvos-build.log
             engine-install.log
             project-generation.log
+            source-checks.log
             schemes.json
           if-no-files-found: ignore
