@@ -2,14 +2,6 @@ name: Universal Signal tvOS - Full Source ZIP to IPA
 
 on:
   workflow_dispatch:
-    inputs:
-      runner:
-        description: Apple Silicon runner image
-        type: choice
-        default: macos-15
-        options:
-          - macos-15
-          - macos-26
   push:
     branches:
       - main
@@ -22,14 +14,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Supersede queued run 566 only on the push immediately following 0977801.
-  # Subsequent pushes and manual runs retain independent groups.
-  group: signal-zip-${{ github.event.before == '09778015c4197007060f5e1e18297a90d0e6dea7' && github.ref == 'refs/heads/main' && '49649426701' || github.run_id }}
-  cancel-in-progress: ${{ github.event.before == '09778015c4197007060f5e1e18297a90d0e6dea7' && github.ref == 'refs/heads/main' }}
+  # Reuse the pending build's group once when migrating back to Intel.
+  group: signal-zip-${{ github.event.before == 'd051922ce14e7916cd544f787e33d8c51c0d7afe' && github.ref == 'refs/heads/main' && '49649426701' || github.run_id }}
+  cancel-in-progress: ${{ github.event.before == 'd051922ce14e7916cd544f787e33d8c51c0d7afe' && github.ref == 'refs/heads/main' }}
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
       - name: Checkout selected branch
@@ -119,9 +110,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/signal-spm-clones
-          key: signal-spm-${{ inputs.runner || 'macos-15' }}-${{ runner.arch }}-${{ hashFiles('*.zip') }}
+          key: signal-spm-macos26-intel-${{ hashFiles('*.zip') }}
           restore-keys: |
-            signal-spm-${{ inputs.runner || 'macos-15' }}-${{ runner.arch }}-
+            signal-spm-macos26-intel-
 
       - name: Identify compiler and SDK
         id: compiler
@@ -135,26 +126,26 @@ jobs:
           restore-keys: |
             signal-compiler-v1-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-
 
-      - name: Check XcodeGen or install a prebuilt package
+      - name: Install official XcodeGen binary
         shell: bash
-        timeout-minutes: 6
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           uname -m
           if ! command -v xcodegen >/dev/null; then
-            export PATH="$(brew --prefix)/bin:$PATH"
-            echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
-            if ! command -v xcodegen >/dev/null; then
-              brew install --force-bottle xcodegen || {
-                echo "::error::Prebuilt XcodeGen install failed. See the Homebrew output above."
-                exit 1
-              }
-            fi
+            tools="$RUNNER_TEMP/signal-xcodegen"
+            mkdir -p "$tools"
+            curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 70 \
+              https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o "$tools/release.zip"
+            ditto -x -k "$tools/release.zip" "$tools/unpacked"
+            binary=$(find "$tools/unpacked" -type f -name xcodegen -print -quit)
+            test -n "$binary" || { echo "::error::Missing XcodeGen executable"; exit 1; }
+            chmod +x "$binary"
+            echo "$(dirname "$binary")" >> "$GITHUB_PATH"
+            "$binary" --version
+          else
+            xcodegen --version
           fi
-          xcodegen --version
 
       - name: Prepare isolated source checks
         shell: bash
