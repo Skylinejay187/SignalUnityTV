@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Checkout selected branch
@@ -110,9 +110,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/signal-spm-clones
-          key: signal-spm-macos26-intel-${{ hashFiles('*.zip') }}
+          key: signal-spm-macos26-${{ runner.arch }}-${{ hashFiles('*.zip') }}
           restore-keys: |
-            signal-spm-macos26-intel-
+            signal-spm-macos26-${{ runner.arch }}-
 
       - name: Identify compiler and SDK
         id: compiler
@@ -126,6 +126,27 @@ jobs:
           restore-keys: |
             signal-compiler-v1-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-
 
+      - name: Check XcodeGen or install a prebuilt package
+        shell: bash
+        timeout-minutes: 6
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          uname -m
+          if ! command -v xcodegen >/dev/null; then
+            export PATH="$(brew --prefix)/bin:$PATH"
+            echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+            if ! command -v xcodegen >/dev/null; then
+              brew install --force-bottle xcodegen || {
+                echo "::error::Prebuilt XcodeGen install failed. See the Homebrew output above."
+                exit 1
+              }
+            fi
+          fi
+          xcodegen --version
+
       - name: Prepare isolated source checks
         shell: bash
         run: |
@@ -134,7 +155,6 @@ jobs:
           trap 'rc=$?; echo "| Xcode and source checks | $((SECONDS-stage_started))s | $rc |" >> "$GITHUB_STEP_SUMMARY"' EXIT
           xcodebuild -version
           xcrun --sdk appletvos --show-sdk-version
-          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
           cd "$SOURCE_DIR"
           cp -R . "$RUNNER_TEMP/signal-validation"
 
