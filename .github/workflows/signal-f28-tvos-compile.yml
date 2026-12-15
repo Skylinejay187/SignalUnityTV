@@ -2,6 +2,14 @@ name: Universal Signal tvOS - Full Source ZIP to IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Apple Silicon runner image
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   push:
     branches:
       - main
@@ -14,13 +22,14 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep individual runs independent so a stuck prior build cannot queue a new one.
-  group: signal-zip-${{ github.run_id }}
-  cancel-in-progress: false
+  # Supersede queued run 566 only on the push immediately following 0977801.
+  # Subsequent pushes and manual runs retain independent groups.
+  group: signal-zip-${{ github.event.before == '09778015c4197007060f5e1e18297a90d0e6dea7' && github.ref == 'refs/heads/main' && '49649426701' || github.run_id }}
+  cancel-in-progress: ${{ github.event.before == '09778015c4197007060f5e1e18297a90d0e6dea7' && github.ref == 'refs/heads/main' }}
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - name: Checkout selected branch
@@ -110,9 +119,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/signal-spm-clones
-          key: signal-spm-macos26-${{ runner.arch }}-${{ hashFiles('*.zip') }}
+          key: signal-spm-${{ inputs.runner || 'macos-15' }}-${{ runner.arch }}-${{ hashFiles('*.zip') }}
           restore-keys: |
-            signal-spm-macos26-${{ runner.arch }}-
+            signal-spm-${{ inputs.runner || 'macos-15' }}-${{ runner.arch }}-
 
       - name: Identify compiler and SDK
         id: compiler
