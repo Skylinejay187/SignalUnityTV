@@ -158,6 +158,24 @@ jobs:
           cd "$SOURCE_DIR"
           cp -R . "$RUNNER_TEMP/signal-validation"
 
+      - name: Resolve latest stable AetherEngine release
+        shell: bash
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -f "$SOURCE_DIR/Scripts/fetch_aether_f28_744.sh" ]] || exit 0
+          repo=superuser404notfound/AetherEngine
+          metadata="$RUNNER_TEMP/aether-release.json"
+          if ! curl -fsS --retry 2 --max-time 15 -H "Authorization: Bearer $RELEASE_TOKEN" \
+              "https://api.github.com/repos/$repo/releases/latest" -o "$metadata"; then
+            echo "API unavailable, checking GitHub's latest stable release redirect"
+            location=$(curl -fsS --retry 2 --max-time 15 -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest")
+            tag=${location#"https://github.com/$repo/releases/tag/"}
+            [[ "$tag" != "$location" && "$tag" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 1
+            printf '{"tag_name":"%s"}\n' "$tag" > "$metadata"
+          fi
+
       - name: Install project engine when requested
         shell: bash
         run: |
@@ -166,7 +184,20 @@ jobs:
           trap 'rc=$?; echo "| Install project engine when requested | $((SECONDS-stage_started))s | $rc |" >> "$GITHUB_STEP_SUMMARY"' EXIT
           cd "$SOURCE_DIR"
           if [ -f Scripts/fetch_aether_f28_744.sh ]; then
-            bash Scripts/fetch_aether_f28_744.sh > "$GITHUB_WORKSPACE/engine-install.log" 2>&1 || { tail -n 100 "$GITHUB_WORKSPACE/engine-install.log"; exit 1; }
+            # Feed the existing release validator a local response without exposing the token to ZIP scripts.
+            installer=Scripts/.signal-install-aether.sh
+            python3 - "$installer" "$RUNNER_TEMP/aether-release.json" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path("Scripts/fetch_aether_f28_744.sh").read_text()
+          endpoint = "https://api.github.com/repos/superuser404notfound/AetherEngine/releases/latest"
+          metadata = Path(sys.argv[2])
+          if metadata.is_file() and source.count(endpoint) == 1:
+              source = source.replace(endpoint, metadata.resolve().as_uri())
+          Path(sys.argv[1]).write_text(source)
+          PY
+            bash "$installer" > "$GITHUB_WORKSPACE/engine-install.log" 2>&1 || { tail -n 100 "$GITHUB_WORKSPACE/engine-install.log"; exit 1; }
+            rm -f "$installer"
           fi
 
       - name: Generate Xcode project
